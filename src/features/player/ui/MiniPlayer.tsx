@@ -16,7 +16,7 @@ import {
   Shuffle,
 } from "@solar-icons/react";
 import { HeartFill, HeartLine } from "@mingcute/react";
-import { LuActivity } from "react-icons/lu";
+import { LuActivity, LuLayers } from "react-icons/lu";
 import StatsForNerdsModal from "./StatsForNerdsModal";
 
 import { PlayerMorphIcon, ICON_PLAY, ICON_PAUSE } from "./morphPlayerIcons";
@@ -30,6 +30,8 @@ import { usePlayerStore } from "../store/playerStore";
 import { toVolumeGain, toVolumeLevel } from "../engine/volume";
 import { SpeedPitchPicker } from "./SpeedPitchPicker";
 import { EqualizerPicker } from "./EqualizerPicker";
+import { SeparationPicker } from "./SeparationPicker";
+import { useStemStore } from "../store/stemStore";
 import { isEqActive } from "../engine/equalizer";
 import { TimelineSlider } from "./TimelineSlider";
 import { useTheme } from "next-themes";
@@ -300,7 +302,7 @@ function HorizontalVolumeControl({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         onKeyDown={handleKeyDown}
-        className="relative flex h-[20px] w-[80px] items-center cursor-pointer touch-none outline-none"
+        className="relative flex h-[20px] w-[66px] items-center cursor-pointer touch-none outline-none"
       >
         <motion.div
           ref={trackRef}
@@ -362,17 +364,39 @@ function MiniPlayer({
   const [eqOpen, setEqOpen] = useState(false);
   const [eqPopupPlacement, setEqPopupPlacement] =
     useState<PopupPlacement>(NO_PLACEMENT);
+  const [stemsOpen, setStemsOpen] = useState(false);
+  const [stemsPopupPlacement, setStemsPopupPlacement] =
+    useState<PopupPlacement>(NO_PLACEMENT);
   const miniPlayerRootRef = useRef<HTMLDivElement>(null);
   const speedPopupRef = useRef<HTMLDivElement>(null);
   const speedToggleRef = useRef<HTMLButtonElement>(null);
   const eqPopupRef = useRef<HTMLDivElement>(null);
   const eqToggleRef = useRef<HTMLButtonElement>(null);
+  const stemsPopupRef = useRef<HTMLDivElement>(null);
+  const stemsToggleRef = useRef<HTMLButtonElement>(null);
 
   const currentTrack = player.currentTrack;
   const volumeLevel = toVolumeLevel(player.volume);
   const isLocal = isLocalTrackId(currentTrack?.id);
   const isLiked = useIsTrackLiked(currentTrack?.id);
   const eqActive = isEqActive(player.isEqEnabled, player.eqGains);
+  const stemsEnabled = useStemStore((s) => s.enabled);
+  const stemsBusy = useStemStore(
+    (s) =>
+      s.queue.some(
+        (item) =>
+          item.status === "downloading" ||
+          item.status === "separating" ||
+          item.status === "partial",
+      ) ||
+      (s.enabled &&
+        (s.status === "downloading" ||
+          s.status === "separating" ||
+          s.status === "partial")),
+  );
+  const hasTrackStemOverride = useStemStore((s) =>
+    Boolean(currentTrack?.id && s.trackMixOverrides[currentTrack.id]),
+  );
   const activeTrackOverride = player.currentTrack?.id
     ? player.trackAudioOverrides?.[player.currentTrack.id]
     : undefined;
@@ -495,6 +519,14 @@ function MiniPlayer({
           setEqOpen(false);
         }
       }
+
+      if (stemsOpen) {
+        const clickedStemsPopup = stemsPopupRef.current?.contains(target);
+        const clickedStemsToggle = stemsToggleRef.current?.contains(target);
+        if (!clickedStemsPopup && !clickedStemsToggle) {
+          setStemsOpen(false);
+        }
+      }
     };
 
     const onDocumentKeyDown = (event: KeyboardEvent) => {
@@ -509,6 +541,11 @@ function MiniPlayer({
           event.stopPropagation();
           setEqOpen(false);
         }
+        if (stemsOpen) {
+          event.preventDefault();
+          event.stopPropagation();
+          setStemsOpen(false);
+        }
       }
     };
 
@@ -518,7 +555,7 @@ function MiniPlayer({
       document.removeEventListener("mousedown", onDocumentPointerDown, true);
       document.removeEventListener("keydown", onDocumentKeyDown, true);
     };
-  }, [eqOpen, speedOpen]);
+  }, [eqOpen, speedOpen, stemsOpen]);
 
   return (
     <div
@@ -545,6 +582,18 @@ function MiniPlayer({
             placement={eqPopupPlacement}
           >
             <EqualizerPicker />
+          </PlayerPopup>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {stemsOpen && (
+          <PlayerPopup
+            key="stems-popup"
+            popupRef={stemsPopupRef}
+            placement={stemsPopupPlacement}
+          >
+            <SeparationPicker />
           </PlayerPopup>
         )}
       </AnimatePresence>
@@ -809,11 +858,43 @@ function MiniPlayer({
             </div>
           </div>
 
-          <div className="col-start-3 flex h-full items-center pl-[10px] pr-[12px] pointer-events-none">
+          <div className="col-start-3 flex h-full items-center pl-[6px] pr-[12px] pointer-events-none">
             <div
-              className="ml-auto flex items-center gap-[4px] pointer-events-auto prevent-seek cursor-default"
+              className="ml-auto flex items-center gap-[2px] pointer-events-auto prevent-seek cursor-default"
               onPointerDown={(e) => e.stopPropagation()}
             >
+              <button
+                ref={stemsToggleRef}
+                type="button"
+                aria-label={t("player.separation")}
+                title={t("player.separation")}
+                className={`${iconButtonClass} ${
+                  stemsOpen || stemsEnabled ? activeToggleClass : ""
+                }`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => {
+                  setSpeedOpen(false);
+                  setEqOpen(false);
+                  onQueueOpenChange?.(false);
+                  if (!stemsOpen)
+                    setStemsPopupPlacement(
+                      popupPlacementFor(stemsToggleRef.current),
+                    );
+                  setStemsOpen((prev) => !prev);
+                }}
+                style={{ cursor: "pointer" }}
+              >
+                <span
+                  className={`relative ${ICON_POP_CLASS} ${stemsOpen ? "scale-[1.08]" : ""}`}
+                >
+                  <LuLayers size={17} />
+                  {stemsBusy ? (
+                    <span className="absolute -right-[2px] -top-[2px] h-[5px] w-[5px] animate-pulse rounded-full bg-amber-400" />
+                  ) : hasTrackStemOverride ? (
+                    <span className="absolute -right-[2px] -top-[2px] h-[5px] w-[5px] rounded-full bg-accent-primary" />
+                  ) : null}
+                </span>
+              </button>
               <button
                 ref={eqToggleRef}
                 type="button"
@@ -825,6 +906,7 @@ function MiniPlayer({
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => {
                   setSpeedOpen(false);
+                  setStemsOpen(false);
                   onQueueOpenChange?.(false);
                   if (!eqOpen)
                     setEqPopupPlacement(popupPlacementFor(eqToggleRef.current));
@@ -856,6 +938,7 @@ function MiniPlayer({
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => {
                   setEqOpen(false);
+                  setStemsOpen(false);
                   onQueueOpenChange?.(false);
                   if (!speedOpen)
                     setSpeedPopupPlacement(
@@ -891,6 +974,7 @@ function MiniPlayer({
                 onClick={() => {
                   setSpeedOpen(false);
                   setEqOpen(false);
+                  setStemsOpen(false);
                   onQueueToggle?.();
                 }}
                 style={{ cursor: "pointer" }}
@@ -904,6 +988,7 @@ function MiniPlayer({
                 onInteract={() => {
                   setSpeedOpen(false);
                   setEqOpen(false);
+                  setStemsOpen(false);
                 }}
               />
               <button
@@ -915,6 +1000,7 @@ function MiniPlayer({
                 onClick={() => {
                   setSpeedOpen(false);
                   setEqOpen(false);
+                  setStemsOpen(false);
                   onFullscreenOpen?.();
                 }}
               >

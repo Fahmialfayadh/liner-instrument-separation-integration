@@ -27,6 +27,14 @@ import type {
   SavedTrackRecord,
   SavedTracksPartUsage,
 } from "./saved-tracks/types";
+import type {
+  StartSeparationInput,
+  StemHealthInfo,
+  StemManifest,
+  StemModelId,
+  StemUsageInfo,
+  StemWorkerEvent,
+} from "./stems/types";
 
 export interface DiscordStatus {
   connected: boolean;
@@ -217,6 +225,24 @@ export interface LinerElectronApi {
     state: SavedLyricsState,
     lyrics?: unknown,
   ) => Promise<boolean>;
+  stemsHealth: () => Promise<StemHealthInfo>;
+  stemsGetCached: (
+    trackId: string,
+    model: StemModelId,
+  ) => Promise<StemManifest | null>;
+  stemsStart: (
+    input: StartSeparationInput,
+  ) => Promise<
+    | { cached: true; manifest: StemManifest; trackKey: string }
+    | { cached: false; jobId: string; trackKey: string; model: StemModelId }
+  >;
+  stemsPrioritize: (jobId: string, positionMs: number) => Promise<boolean>;
+  stemsCancel: (jobId?: string) => Promise<boolean>;
+  stemsUsage: () => Promise<StemUsageInfo>;
+  stemsRemove: (trackId: string) => Promise<boolean>;
+  stemsRemoveAll: () => Promise<number>;
+  stemsOpenFolder: () => Promise<boolean>;
+  onStemsEvent: (cb: (event: StemWorkerEvent) => void) => () => void;
   pathForFile: (file: File) => string;
 }
 
@@ -467,6 +493,24 @@ const api: LinerElectronApi = {
     ipcRenderer.invoke("saved-tracks:lyrics-get", trackId),
   savedTracksSetLyrics: (trackId, state, lyrics) =>
     ipcRenderer.invoke("saved-tracks:lyrics-set", trackId, state, lyrics),
+  stemsHealth: () => ipcRenderer.invoke("stems:health"),
+  stemsGetCached: (trackId, model) =>
+    ipcRenderer.invoke("stems:get-cached", trackId, model),
+  stemsStart: (input) => ipcRenderer.invoke("stems:start", input),
+  stemsPrioritize: (jobId, positionMs) =>
+    ipcRenderer.invoke("stems:prioritize", jobId, positionMs),
+  stemsCancel: (jobId) => ipcRenderer.invoke("stems:cancel", jobId),
+  stemsUsage: () => ipcRenderer.invoke("stems:usage"),
+  stemsRemove: (trackId) => ipcRenderer.invoke("stems:remove", trackId),
+  stemsRemoveAll: () => ipcRenderer.invoke("stems:remove-all"),
+  stemsOpenFolder: () => ipcRenderer.invoke("stems:open-folder"),
+  onStemsEvent: (cb) => {
+    const listener = (_event: unknown, payload: StemWorkerEvent) => cb(payload);
+    ipcRenderer.on("stems:event", listener);
+    return () => {
+      ipcRenderer.removeListener("stems:event", listener);
+    };
+  },
   pathForFile: (file) => webUtils.getPathForFile(file),
 };
 

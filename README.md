@@ -37,6 +37,24 @@
 
 ---
 
+## Instrument Separation (Local Demucs)
+
+This integration adds native, live, and customizable instrument stem separation powered by local **Demucs** inference on CPU, integrated directly into Liner's Web Audio pipeline and local storage architecture.
+
+### Capabilities Added
+
+- **Local CPU-Friendly Stem Separation**: Runs a lazy-spawned Python sidecar ([`electron/stems/worker.py`](./electron/stems/worker.py)) supporting:
+  - `htdemucs_6s` (6 stems: `vocals`, `drums`, `bass`, `guitar`, `piano`, `other`)
+  - `htdemucs` (4 stems: `vocals`, `drums`, `bass`, `other`)
+  - `hdemucs_mmi` (fast 4 stems: `vocals`, `drums`, `bass`, `other`)
+- **Native Web Audio Effects Reuse**: Separated stems route through a shared `inputBus` in [`pitchShifter.ts`](./src/features/player/engine/pitchShifter.ts), preserving existing **Speed & Pitch** (with key-lock compensation), **Reverb**, **10-band Equalizer**, master volume, and audio output device routing (`setSinkId`) without duplicating effect controls.
+- **Per-Stem Mixer & Presets**: Adjust individual stem gains (`0%–150%`), Mute/Solo states, quick presets (`All`, `Instrumental`, `Vocals Only`, `No Drums`, `No Bass`, `No Guitar`, `No Piano`), and per-track saved mixes (`liner_stems_v1`).
+- **Background Separation Queue**: Non-blocking queue accessible via the **Mixer | Queue** tabs in `MiniPlayer`, allowing users to queue tracks, monitor per-stage progress (`loading_model`, `decoding`, `separating`, `encoding` with live `%`), cancel jobs, and continue browsing or playing other tracks uninterrupted.
+- **Synced Lyrics & Media Session Parity**: `mediaClock`, `useLyricsCanvas`, and `useTouchBarSync` read the active stem clock during stem playback so word/line-synced lyrics and system media controls remain aligned.
+- **Local-First Caching & Privacy**: Reads from existing local, saved, or cached audio on disk, encodes final stems as `128 kbps` Opus/OGG via `ffmpeg`, and caches them under `storageRoot()/stems` (configurable via `LINER_STEMS_DIR` or directory symlink) with a 2 GB LRU eviction limit. All audio processing remains on-device.
+
+---
+
 > [!NOTE]
 > Liner client connects to the official Liner API backend for music catalog, streaming playback, and synchronized lyrics.
 
@@ -52,6 +70,7 @@ liner/desktop/
 │   ├── main.ts              # Main process: windows, IPC, updates, deep links
 │   ├── preload.ts           # Context bridge between the renderer and the main process
 │   ├── local-tracks/        # Imported audio files and the liner-local:// protocol
+│   ├── stems/               # Demucs Python sidecar, stem LRU cache, and stems:* IPC
 │   ├── youtube/             # Helpers for the YouTube playback fallback
 │   ├── overlay.ts           # Floating overlay player window
 │   └── discord.ts           # Discord Rich Presence
@@ -77,6 +96,7 @@ liner/desktop/
 
 - **Node.js** `v22+` and **pnpm** `v10+`
 - Windows 10/11, macOS or Linux
+- **For local instrument separation**: `ffmpeg` in `PATH` and a Python environment with `torch`, `torchaudio`, `soundfile`, `numpy`, and `demucs` (`einops`, `julius`, `dora-search`, `treetable`, `openunmix`). Override paths with `LINER_PYTHON_BIN` (defaults to `/cache/ml/.venv/bin/python` or `python3`) and `LINER_STEMS_DIR` (defaults to `storageRoot()/stems`).
 
 ---
 

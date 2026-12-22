@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { playerEngine } from "@/features/player/engine/playerEngine";
+import { stemCoordinator } from "@/features/player/engine/stemCoordinator";
 import { usePlayerStore } from "@/features/player/store/playerStore";
 import { useLyricsStore } from "@/features/lyrics";
 import { useIsTrackLiked, useToggleTrackLike } from "@/features/library/hooks";
@@ -43,6 +44,9 @@ function findActiveLineIndex(lines: LyricLine[], positionMs: number): number {
 }
 
 function currentAudioPositionMs(): number {
+  if (stemCoordinator.isStemAudioActive()) {
+    return Math.round(stemCoordinator.getEngine().getCurrentTimeSec() * 1000);
+  }
   const audioEl =
     typeof document !== "undefined"
       ? (document.getElementById("liner-audio") as HTMLAudioElement | null)

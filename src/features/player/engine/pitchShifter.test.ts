@@ -402,4 +402,26 @@ describe("audio effects graph idle cost", () => {
     await settle();
     expect(measure().suspended).toBe(true);
   });
+
+  it("switches cleanly between element and stems input modes while preserving effects", async () => {
+    await start({ isReverbEnabled: true, reverbLevel: 0.4 });
+    const graph = (window as any).__liner_pitch_graph;
+    expect(controller.getStemInputNode()).toBe(graph.stemGateGain);
+
+    controller.setSourceMode("stems", 0.6);
+    expect(graph.elementGateGain.gain.value).toBe(0);
+    expect(graph.stemGateGain.gain.value).toBe(1);
+    expect(graph.masterVolumeGain.gain.value).toBeCloseTo(0.6);
+
+    controller.setExternalPlaying(true);
+    pause();
+    await settle();
+    // Stays awake while external stem playback is active even though <audio> is paused
+    expect(measure().suspended).toBe(false);
+
+    controller.setSourceMode("element");
+    expect(graph.elementGateGain.gain.value).toBe(1);
+    expect(graph.stemGateGain.gain.value).toBe(0);
+    expect(graph.masterVolumeGain.gain.value).toBe(1);
+  });
 });

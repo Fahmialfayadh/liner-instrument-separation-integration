@@ -36,6 +36,8 @@ played tracks are evicted (`src/shared/storage/audioCache.ts`).
 | `local-tracks/library.json`        | Index of imported audio files                  | `electron/local-tracks/library.ts` |
 | `local-tracks/audio/<hash>.<ext>`  | Copies of imported audio files                 | same                               |
 | `local-tracks/covers/<hash>.<ext>` | Artwork taken from their tags                  | same                               |
+| `stems/tracks/<key>/<model>/`      | Cached separated stems (Opus/OGG + manifest)   | `electron/stems/cache.ts`          |
+| `stems/models/`                    | Demucs model weights (`TORCH_HOME`)            | `electron/stems/worker.ts`         |
 
 Imported files are copies, so the originals can be moved or deleted. They are served to
 the renderer through the `liner-local://audio/<hash>` and `liner-local://cover/<hash>`
@@ -48,6 +50,7 @@ Settings and small state, as zustand `persist` stores or plain keys.
 | Key                                                                   | Holds                                                                                                    |
 | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `liner_player_session_v2`                                             | Repeat, shuffle, volume and player settings; the queue and position only when "resume" is the start mode |
+| `liner_stems_v1`                                                      | Instrument separation preferences, stem mix levels, and per-track stem overrides                         |
 | `liner_lyrics_session_v1`                                             | Lyrics view settings                                                                                     |
 | `liner_customization_v1`                                              | Appearance settings                                                                                      |
 | `liner_shortcuts_settings_v1`                                         | Keyboard shortcuts                                                                                       |
@@ -81,6 +84,7 @@ into the encrypted files above on first launch and then removed.
 | Covers   | CacheStorage and the service worker folder                                                                                                  |
 | Lyrics   | `lyrics` store, `liner_lyrics_*` keys and the lyrics session                                                                                |
 | Metadata | `artists` store, `queryCache`, search caches and search history                                                                             |
+| Stems    | Cached separated stems in `stems/tracks/` (and temporary chunks)                                                                            |
 | Any      | Chromium's HTTP cache                                                                                                                       |
 
 Never removed: the sign-in sessions, `liner_locale`, `theme`, settings stores and
