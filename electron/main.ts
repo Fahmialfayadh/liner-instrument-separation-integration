@@ -80,6 +80,8 @@ import {
   createSavedTrackLibrary,
   setupSavedTracks,
 } from "./saved-tracks/ipc.js";
+import { createStemCache, setupStems } from "./stems/ipc.js";
+import type { StemWorkerManager } from "./stems/worker.js";
 import { setupNetProbe } from "./netprobe/ipc.js";
 import { registerLocalTrackScheme } from "./local-tracks/protocol.js";
 import { attachZoomControls } from "./zoom.js";
@@ -154,6 +156,7 @@ let overlayManager: OverlayManager | null = null;
 let thumbar: ThumbarController | null = null;
 let discordRpcManager: DiscordRpcManager | null = null;
 let poTokenService: PoTokenService | null = null;
+let stemWorker: StemWorkerManager | null = null;
 let windowStateStore: ReturnType<typeof createWindowStateStore> | null = null;
 
 function getWindowStateStore() {
@@ -294,6 +297,10 @@ const shutdown = createShutdown({
     () => {
       poTokenService?.destroy();
       poTokenService = null;
+    },
+    () => {
+      stemWorker?.dispose();
+      stemWorker = null;
     },
     () => globalShortcut.unregisterAll(),
     () => {
@@ -645,8 +652,14 @@ if (!gotTheLock) {
     }
     setupStorageLocation();
     const savedTracks = createSavedTrackLibrary();
-    setupLocalTracks(savedTracks);
+    const stemCache = createStemCache();
+    const localTracks = setupLocalTracks(savedTracks, stemCache);
     setupSavedTracks(savedTracks);
+    stemWorker = setupStems({
+      cache: stemCache,
+      localLibrary: localTracks,
+      savedLibrary: savedTracks,
+    });
     setupNetProbe();
     touchBarManager = new TouchBarManager(
       path.join(__dirname, "preload.cjs"),

@@ -57,6 +57,12 @@
       "dist/**/*",
       "dist-electron/**/*"
     ],
+    "extraResources": [
+      {
+        "from": "electron/stems/worker.py",
+        "to": "stems/worker.py"
+      }
+    ],
     "linux": {
       "executableName": "liner",
       "syncDesktopName": true,
