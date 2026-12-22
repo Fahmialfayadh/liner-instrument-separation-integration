@@ -37,21 +37,13 @@
 
 ---
 
-## Instrument Separation (Local Demucs)
+## Instrument Separation
 
-This integration adds native, live, and customizable instrument stem separation powered by local **Demucs** inference on CPU, integrated directly into Liner's Web Audio pipeline and local storage architecture.
+This fork adds local, CPU-based instrument stem separation (powered by Demucs) on top of Liner's existing player:
 
-### Capabilities Added
-
-- **Local CPU-Friendly Stem Separation**: Runs a lazy-spawned Python sidecar ([`electron/stems/worker.py`](./electron/stems/worker.py)) supporting:
-  - `htdemucs_6s` (6 stems: `vocals`, `drums`, `bass`, `guitar`, `piano`, `other`)
-  - `htdemucs` (4 stems: `vocals`, `drums`, `bass`, `other`)
-  - `hdemucs_mmi` (fast 4 stems: `vocals`, `drums`, `bass`, `other`)
-- **Native Web Audio Effects Reuse**: Separated stems route through a shared `inputBus` in [`pitchShifter.ts`](./src/features/player/engine/pitchShifter.ts), preserving existing **Speed & Pitch** (with key-lock compensation), **Reverb**, **10-band Equalizer**, master volume, and audio output device routing (`setSinkId`) without duplicating effect controls.
-- **Per-Stem Mixer & Presets**: Adjust individual stem gains (`0%–150%`), Mute/Solo states, quick presets (`All`, `Instrumental`, `Vocals Only`, `No Drums`, `No Bass`, `No Guitar`, `No Piano`), and per-track saved mixes (`liner_stems_v1`).
-- **Background Separation Queue**: Non-blocking queue accessible via the **Mixer | Queue** tabs in `MiniPlayer`, allowing users to queue tracks, monitor per-stage progress (`loading_model`, `decoding`, `separating`, `encoding` with live `%`), cancel jobs, and continue browsing or playing other tracks uninterrupted.
-- **Synced Lyrics & Media Session Parity**: `mediaClock`, `useLyricsCanvas`, and `useTouchBarSync` read the active stem clock during stem playback so word/line-synced lyrics and system media controls remain aligned.
-- **Local-First Caching & Privacy**: Reads from existing local, saved, or cached audio on disk, encodes final stems as `128 kbps` Opus/OGG via `ffmpeg`, and caches them under `storageRoot()/stems` (configurable via `LINER_STEMS_DIR` or directory symlink) with a 2 GB LRU eviction limit. All audio processing remains on-device.
+- **Stem Models**: Separates local, saved, or cached tracks into 6 stems (`htdemucs_6s`: vocals, drums, bass, guitar, piano, other) or 4 stems (`htdemucs`, `hdemucs_mmi`: vocals, drums, bass, other).
+- **Live Stem Mixer**: Per-stem gain (`0%–150%`), Mute/Solo, and quick presets (`All`, `Instrumental`, `Vocals Only`, `No Drums`, `No Bass`, `No Guitar`, `No Piano`) accessible from the player bar, feeding into Liner's existing audio effects (Speed & Pitch, Reverb, Equalizer, and volume).
+- **Background Queue & Local Cache**: Tracks can be queued for separation in the background without interrupting playback, with progress per stage and separated Opus (`.ogg`) stems cached locally on disk.
 
 ---
 
