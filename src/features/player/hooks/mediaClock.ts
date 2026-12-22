@@ -1,5 +1,6 @@
 import type { LyricsClock } from "@/features/lyrics";
 import { usePlayerStore } from "../store/playerStore";
+import { stemCoordinator } from "../engine/stemCoordinator";
 
 const MAX_CARRY_MS = 100;
 
@@ -21,6 +22,10 @@ export function createMediaClock(): LyricsClock {
   let anchor: ClockAnchor | null = null;
   return {
     timeMs: () => {
+      if (stemCoordinator.isStemAudioActive()) {
+        anchor = null;
+        return stemCoordinator.getEngine().getCurrentTimeSec() * 1000;
+      }
       const audio = audioElement();
       if (!audio || Number.isNaN(audio.currentTime)) {
         anchor = null;
@@ -39,6 +44,9 @@ export function createMediaClock(): LyricsClock {
       return anchor.mediaMs + carried * anchor.rate;
     },
     playing: () => {
+      if (stemCoordinator.isStemAudioActive()) {
+        return stemCoordinator.getEngine().isPlaying();
+      }
       const audio = audioElement();
       return Boolean(audio && !audio.paused);
     },

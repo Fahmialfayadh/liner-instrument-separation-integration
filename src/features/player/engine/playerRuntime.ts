@@ -8,6 +8,8 @@ import { markLinerStreamFailed } from "@/shared/media/liner/linerPlayback";
 import { isLocalTrackId } from "@/shared/media/local";
 import { isSavedTrack } from "@/shared/media/saved";
 import { pitchShifter } from "./pitchShifter";
+import { stemCoordinator } from "./stemCoordinator";
+import { useStemStore } from "../store/stemStore";
 import { FLAT_EQ, isEqActive } from "./equalizer";
 import {
   applyAudioSink,
@@ -161,7 +163,9 @@ export class PlayerRuntime {
       }
       if (state.volume !== prevState.volume) {
         this.cancelFade();
-        if (!this.audio.paused) {
+        if (stemCoordinator.isStemAudioActive()) {
+          pitchShifter.setStemMasterVolume(state.volume);
+        } else if (!this.audio.paused) {
           this.audio.volume = state.volume;
         }
       }
@@ -185,6 +189,58 @@ export class PlayerRuntime {
 
     this.setupDeviceChangeListener();
     this.setupMediaSession();
+    stemCoordinator.init({
+      getAudioElement: () => this.audio,
+      getCurrentTrack: () => usePlayerStore.getState().currentTrack,
+      getPositionSec: () => {
+        if (stemCoordinator.isStemAudioActive()) {
+          return stemCoordinator.getEngine().getCurrentTimeSec();
+        }
+        return Number.isFinite(this.audio.currentTime)
+          ? this.audio.currentTime
+          : usePlayerStore.getState().positionMs / 1000;
+      },
+      onStemTick: (positionMs) => {
+        const store = usePlayerStore.getState();
+        if (store.status !== "loading") {
+          store.setPosition(positionMs);
+        }
+        this.syncMediaSessionPosition();
+      },
+      onStemEnded: () => {
+        log("cyan", "audio", "stem playback ended — skipping to next");
+        this.onEnded?.();
+        usePlayerStore
+          .getState()
+          .dispatch({ type: "SKIP_NEXT", isAutoEnd: true });
+      },
+      onFallbackToElement: (posSec) => {
+        pitchShifter.setSourceMode("element");
+        if (!this.audio.src || this.audio.src === window.location.href) return;
+        try {
+          if (this.audio.readyState >= 1) {
+            this.audio.currentTime = posSec;
+          }
+        } catch {}
+        if (usePlayerStore.getState().status === "playing") {
+          this.audio.volume = usePlayerStore.getState().volume;
+          void this.audio.play().catch(() => {});
+        }
+      },
+      onSwitchToStems: () => {
+        this.isResetting = true;
+        try {
+          this.cancelFade();
+          this.audio.pause();
+        } catch {
+        } finally {
+          this.isResetting = false;
+        }
+      },
+      onSyncEffects: () => {
+        this.applyPlaybackRateAndPitch();
+      },
+    });
     log("green", "boot", "player runtime initialized");
   }
 
@@ -332,13 +388,20 @@ export class PlayerRuntime {
     };
     if (typeof ms.setPositionState !== "function") return;
     if (this.attachedTrackId !== this.currentTrackId) return;
-    const duration = this.audio.duration;
+    const isStem = stemCoordinator.isStemAudioActive();
+    const duration = isStem
+      ? stemCoordinator.getEngine().getDurationSec()
+      : this.audio.duration;
     if (!Number.isFinite(duration) || duration <= 0) return;
     try {
+      const rate = usePlayerStore.getState().playbackRate ?? 1;
+      const pos = isStem
+        ? stemCoordinator.getEngine().getCurrentTimeSec()
+        : this.audio.currentTime || 0;
       ms.setPositionState({
         duration,
-        playbackRate: this.audio.playbackRate > 0 ? this.audio.playbackRate : 1,
-        position: Math.min(duration, Math.max(0, this.audio.currentTime || 0)),
+        playbackRate: rate > 0 ? rate : 1,
+        position: Math.min(duration, Math.max(0, pos)),
       });
     } catch {
       // ignore invalid transient states
@@ -374,6 +437,7 @@ export class PlayerRuntime {
   private setupAudioListeners(audioEl: HTMLAudioElement) {
     audioEl.addEventListener("timeupdate", () => {
       if (this.isResetting || audioEl !== this.audio) return;
+      if (stemCoordinator.isStemAudioActive()) return;
       if (!this.currentTrackId) return;
       if (usePlayerStore.getState().status === "loading") return;
       if (Number.isNaN(audioEl.currentTime)) return;
@@ -415,6 +479,7 @@ export class PlayerRuntime {
 
     audioEl.addEventListener("waiting", () => {
       if (this.isResetting || audioEl !== this.audio) return;
+      if (stemCoordinator.isStemAudioActive()) return;
       log("yellow", "audio", "buffering (waiting)");
       if (this.waitingTimer) clearTimeout(this.waitingTimer);
       this.waitingTimer = setTimeout(() => {
@@ -440,6 +505,7 @@ export class PlayerRuntime {
 
     audioEl.addEventListener("ended", () => {
       if (this.isResetting || audioEl !== this.audio) return;
+      if (stemCoordinator.isStemAudioActive()) return;
       if (!this.currentTrackId) return;
       if (this.attachedTrackId !== this.currentTrackId) return;
 
@@ -456,6 +522,7 @@ export class PlayerRuntime {
 
     audioEl.addEventListener("playing", () => {
       if (this.isResetting || audioEl !== this.audio) return;
+      if (stemCoordinator.isStemAudioActive()) return;
       log("green", "audio", "playing");
       if (this.recoveryHoldUntilMs === null) this.recoveryAttempts = 0;
       this.applyPlaybackRateAndPitch();
@@ -464,11 +531,13 @@ export class PlayerRuntime {
       const currentStatus = usePlayerStore.getState().status;
       if (currentStatus !== "paused") {
         usePlayerStore.getState().setStatus("playing");
+        stemCoordinator.tryHandoffIfReady();
       }
     });
 
     audioEl.addEventListener("pause", () => {
       if (this.isResetting || audioEl !== this.audio) return;
+      if (stemCoordinator.isStemAudioActive()) return;
       log("cyan", "audio", "paused");
       const st = usePlayerStore.getState().status;
       if (st === "playing") {
@@ -582,15 +651,26 @@ export class PlayerRuntime {
       const reverbLevel = store.reverbLevel ?? 0.35;
       const isEqEnabled = store.isEqEnabled ?? false;
       const eqGains = store.eqGains ?? FLAT_EQ;
+      const stemActive = stemCoordinator.isStemAudioActive();
+      stemCoordinator.syncEffectsAndRate();
+      const stemPitch = stemActive
+        ? stemCoordinator.computePitchSemitonesForStems(
+            targetRate,
+            pitchSemitones,
+            isPitchLinked,
+          )
+        : { pitchSemitones, isPitchLinked };
       const needsEffects =
+        stemActive ||
         isReverbEnabled ||
         isEqActive(isEqEnabled, eqGains) ||
-        (!isPitchLinked && Math.abs(pitchSemitones) >= 0.05);
+        (!stemPitch.isPitchLinked &&
+          Math.abs(stemPitch.pitchSemitones) >= 0.05);
       if (!needsEffects && !pitchShifter.isAttached()) return;
       pitchShifter.attach(this.audio);
       pitchShifter.update({
-        pitchSemitones,
-        isPitchLinked,
+        pitchSemitones: stemPitch.pitchSemitones,
+        isPitchLinked: stemPitch.isPitchLinked,
         isReverbEnabled,
         reverbLevel,
         isEqEnabled,
@@ -742,6 +822,7 @@ export class PlayerRuntime {
     this.currentSessionExpiresAt = null;
     this.recoveryAttempts = 0;
     this.recoveryHoldUntilMs = null;
+    void stemCoordinator.onTrackChanged(null);
     this.safeResetAudioElement();
     usePlayerStore.getState().setStatus("paused");
     log("cyan", "playback", "pending load cancelled");
@@ -874,6 +955,7 @@ export class PlayerRuntime {
     store.setPosition(startPositionMs > 0 ? startPositionMs : 0);
 
     this.pauseForTransition();
+    void stemCoordinator.onTrackChanged(track);
 
     try {
       const cachedAudio =
@@ -947,7 +1029,12 @@ export class PlayerRuntime {
           });
         }
 
-        if (epoch !== this.loadEpoch || controller.signal.aborted) return;
+        if (
+          epoch !== this.loadEpoch ||
+          controller.signal.aborted ||
+          stemCoordinator.isStemAudioActive()
+        )
+          return;
 
         const playPromise = this.audio.play();
         this.activePlayPromise = playPromise;
@@ -960,6 +1047,7 @@ export class PlayerRuntime {
         if (epoch === this.loadEpoch) {
           usePlayerStore.getState().setStatus("playing");
           this.fadeVolume(usePlayerStore.getState().volume, 180);
+          stemCoordinator.tryHandoffIfReady();
         }
         logNowPlaying(track, true, audioStartLatencyMs);
         return;
@@ -1036,7 +1124,12 @@ export class PlayerRuntime {
         });
       }
 
-      if (epoch !== this.loadEpoch || controller.signal.aborted) return;
+      if (
+        epoch !== this.loadEpoch ||
+        controller.signal.aborted ||
+        stemCoordinator.isStemAudioActive()
+      )
+        return;
 
       const playPromise = this.audio.play();
       this.activePlayPromise = playPromise;
@@ -1050,6 +1143,7 @@ export class PlayerRuntime {
         usePlayerStore.getState().setStatus("playing");
         this.fadeVolume(usePlayerStore.getState().volume, 180);
         this.cacheAudioInBackground(track, stream, bgCacheController.signal);
+        stemCoordinator.tryHandoffIfReady();
       }
       logNowPlaying(track, false, audioStartLatencyMs);
     } catch (error) {
@@ -1125,6 +1219,12 @@ export class PlayerRuntime {
     usePlayerStore.getState().setStatus("paused");
     log("cyan", "audio", "pause requested (fading out)");
 
+    if (stemCoordinator.isStemAudioActive()) {
+      stemCoordinator.pause();
+      pitchShifter.setStemMasterVolume(0);
+      return;
+    }
+
     this.fadeVolume(0, 180, () => {
       if (epoch !== this.loadEpoch) return;
       this.audio.pause();
@@ -1152,6 +1252,23 @@ export class PlayerRuntime {
       this.audio.src !== window.location.href &&
       !isExpired &&
       !hasMediaError;
+
+    if (
+      hasValidSource &&
+      useStemStore.getState().enabled &&
+      stemCoordinator.playFrom(usePlayerStore.getState().positionMs / 1000)
+    ) {
+      this.isResetting = true;
+      try {
+        this.audio.pause();
+      } catch {
+      } finally {
+        this.isResetting = false;
+      }
+      pitchShifter.setStemMasterVolume(targetVolume);
+      this.applyPlaybackRateAndPitch();
+      return;
+    }
 
     if (!hasValidSource && currentTrack) {
       void this.loadAndPlay(currentTrack, usePlayerStore.getState().positionMs);
@@ -1200,11 +1317,12 @@ export class PlayerRuntime {
   }
 
   public seek(positionMs: number) {
+    const handledByStems = stemCoordinator.seek(positionMs);
     if (!this.audio.src || this.audio.src === window.location.href) return;
     try {
       if (this.audio.readyState >= 1) {
         this.audio.currentTime = positionMs / 1000;
-      } else {
+      } else if (!handledByStems) {
         this.audio.addEventListener(
           "loadedmetadata",
           () => {

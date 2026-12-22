@@ -8,7 +8,7 @@ import {
 
 const GRAIN_PERIOD = 0.038;
 const NUM_TAPS = 4;
-const GRAPH_VERSION = 2;
+const GRAPH_VERSION = 3;
 const BRANCH_TEARDOWN_MS = 200;
 const IDLE_SUSPEND_MS = 400;
 const REVERB_TAIL_SUSPEND_MS = 3000;
@@ -216,12 +216,16 @@ interface AudioEffectsGraph {
   version: number;
   ctx: AudioContext;
   sourceNode: MediaElementAudioSourceNode;
+  elementGateGain: GainNode;
+  stemGateGain: GainNode;
+  inputBus: GainNode;
   pitchDryGain: GainNode;
   pitchWetGain: GainNode;
   pitchStageOutput: GainNode;
   shifter: HannPitchShifter | null;
   masterDryGain: GainNode;
   masterOutputGain: GainNode;
+  masterVolumeGain: GainNode;
   reverbSendGain: GainNode;
   convolver: ConvolverNode;
   reverbHighpass: BiquadFilterNode;
@@ -276,7 +280,7 @@ function setPitchStage(
     cancelTeardown(graph, "pitch");
     if (!graph.shifter) {
       const shifter = new HannPitchShifter(graph.ctx);
-      graph.sourceNode.connect(graph.pitchWetGain);
+      graph.inputBus.connect(graph.pitchWetGain);
       graph.pitchWetGain.connect(shifter.input);
       shifter.output.connect(graph.pitchStageOutput);
       graph.shifter = shifter;
@@ -297,7 +301,7 @@ function setPitchStage(
     if (!shifter) return;
     graph.shifter = null;
     shifter.dispose();
-    graph.sourceNode.disconnect(graph.pitchWetGain);
+    graph.inputBus.disconnect(graph.pitchWetGain);
     graph.pitchWetGain.disconnect();
   });
 }
@@ -342,7 +346,7 @@ function setEqStage(
   if (active) {
     cancelTeardown(graph, "eq");
     if (!graph.eqConnected) {
-      graph.masterOutputGain.connect(graph.eqPreamp);
+      graph.masterVolumeGain.connect(graph.eqPreamp);
       graph.eqChainGain.connect(graph.ctx.destination);
       graph.eqConnected = true;
     }
@@ -363,7 +367,7 @@ function setEqStage(
   scheduleTeardown(graph, "eq", () => {
     if (!graph.eqConnected) return;
     graph.eqConnected = false;
-    graph.masterOutputGain.disconnect(graph.eqPreamp);
+    graph.masterVolumeGain.disconnect(graph.eqPreamp);
     graph.eqChainGain.disconnect(graph.ctx.destination);
   });
 }
@@ -403,8 +407,12 @@ function disposeStaleGraph(graph: StaleAudioEffectsGraph): void {
     graph.pitchDryGain?.disconnect();
     graph.pitchWetGain?.disconnect();
     graph.pitchStageOutput?.disconnect();
+    graph.elementGateGain?.disconnect();
+    graph.stemGateGain?.disconnect();
+    graph.inputBus?.disconnect();
     graph.masterDryGain?.disconnect();
     graph.masterOutputGain?.disconnect();
+    graph.masterVolumeGain?.disconnect();
     graph.reverbSendGain?.disconnect();
     graph.convolver?.disconnect();
     graph.reverbHighpass?.disconnect();
@@ -420,21 +428,33 @@ function buildGraph(
   ctx: AudioContext,
   sourceNode: MediaElementAudioSourceNode,
 ): AudioEffectsGraph {
+  const elementGateGain = ctx.createGain();
+  const stemGateGain = ctx.createGain();
+  const inputBus = ctx.createGain();
   const pitchDryGain = ctx.createGain();
   const pitchWetGain = ctx.createGain();
   const pitchStageOutput = ctx.createGain();
   const masterDryGain = ctx.createGain();
   const masterOutputGain = ctx.createGain();
+  const masterVolumeGain = ctx.createGain();
 
+  elementGateGain.gain.value = 1.0;
+  stemGateGain.gain.value = 0.0;
+  inputBus.gain.value = 1.0;
   pitchDryGain.gain.value = 1.0;
   pitchWetGain.gain.value = 0.0;
   masterDryGain.gain.value = 1.0;
   masterOutputGain.gain.value = 1.0;
+  masterVolumeGain.gain.value = 1.0;
 
-  sourceNode.connect(pitchDryGain);
+  sourceNode.connect(elementGateGain);
+  elementGateGain.connect(inputBus);
+  stemGateGain.connect(inputBus);
+  inputBus.connect(pitchDryGain);
   pitchDryGain.connect(pitchStageOutput);
   pitchStageOutput.connect(masterDryGain);
   masterDryGain.connect(masterOutputGain);
+  masterOutputGain.connect(masterVolumeGain);
 
   const reverbSendGain = ctx.createGain();
   reverbSendGain.gain.value = 1.0;
@@ -481,19 +501,23 @@ function buildGraph(
   }
   eqTail.connect(eqChainGain);
 
-  masterOutputGain.connect(eqBypassGain);
+  masterVolumeGain.connect(eqBypassGain);
   eqBypassGain.connect(ctx.destination);
 
   return {
     version: GRAPH_VERSION,
     ctx,
     sourceNode,
+    elementGateGain,
+    stemGateGain,
+    inputBus,
     pitchDryGain,
     pitchWetGain,
     pitchStageOutput,
     shifter: null,
     masterDryGain,
     masterOutputGain,
+    masterVolumeGain,
     reverbSendGain,
     convolver,
     reverbHighpass,
@@ -516,9 +540,59 @@ export class PitchShifterController {
   private isConnected = false;
   private suspendTimer: ReturnType<typeof setTimeout> | null = null;
   private preferredSinkId = "";
+  private sourceMode: "element" | "stems" = "element";
+  private externalPlaying = false;
 
   public getContext(): AudioContext | null {
     return this.context;
+  }
+
+  public getStemInputNode(): GainNode | null {
+    return this.graph?.stemGateGain ?? null;
+  }
+
+  public getSourceMode(): "element" | "stems" {
+    return this.sourceMode;
+  }
+
+  public setSourceMode(mode: "element" | "stems", volume?: number): void {
+    this.sourceMode = mode;
+    if (!this.graph || !this.context) return;
+    const now = this.context.currentTime;
+    this.graph.elementGateGain.gain.cancelScheduledValues(now);
+    this.graph.stemGateGain.gain.cancelScheduledValues(now);
+    this.graph.masterVolumeGain.gain.cancelScheduledValues(now);
+    this.graph.elementGateGain.gain.setValueAtTime(
+      mode === "element" ? 1 : 0,
+      now,
+    );
+    this.graph.stemGateGain.gain.setValueAtTime(mode === "stems" ? 1 : 0, now);
+    const targetVol =
+      mode === "stems" ? Math.max(0, Math.min(1, volume ?? 1)) : 1;
+    this.graph.masterVolumeGain.gain.setValueAtTime(targetVol, now);
+    if (mode === "element") {
+      this.externalPlaying = false;
+    }
+    this.resumeContext();
+  }
+
+  public setStemMasterVolume(volume: number): void {
+    if (!this.graph || !this.context || this.sourceMode !== "stems") return;
+    const now = this.context.currentTime;
+    this.graph.masterVolumeGain.gain.setTargetAtTime(
+      Math.max(0, Math.min(1, volume)),
+      now,
+      0.015,
+    );
+  }
+
+  public setExternalPlaying(playing: boolean): void {
+    this.externalPlaying = playing;
+    if (playing) {
+      this.wakeContext();
+    } else {
+      this.scheduleSuspend();
+    }
   }
 
   public setPreferredSinkId(deviceId: string): void {
@@ -592,11 +666,15 @@ export class PitchShifterController {
           g &&
           g.version === GRAPH_VERSION &&
           g.sourceNode === sourceNode &&
+          g.elementGateGain &&
+          g.stemGateGain &&
+          g.inputBus &&
           g.convolver &&
           g.reverbWetGain &&
           g.reverbSendGain &&
           g.pitchStageOutput &&
           g.masterOutputGain &&
+          g.masterVolumeGain &&
           g.masterDryGain &&
           g.eqPreamp &&
           g.eqChainGain &&
@@ -649,7 +727,7 @@ export class PitchShifterController {
         console.warn("[AudioEffects] AudioContext resume failed:", err);
       });
     }
-    if (this.audio?.paused) this.scheduleSuspend();
+    if (this.audio?.paused && !this.externalPlaying) this.scheduleSuspend();
   }
 
   private bindPlaybackState(audio: HTMLAudioElement): void {
@@ -692,13 +770,13 @@ export class PitchShifterController {
     this.clearSuspendTimer();
     const audio = this.audio;
     const ctx = this.context;
-    if (!audio || !ctx || !audio.paused) return;
+    if (!audio || !ctx || !audio.paused || this.externalPlaying) return;
     const delay = this.graph?.reverbConnected
       ? REVERB_TAIL_SUSPEND_MS
       : IDLE_SUSPEND_MS;
     this.suspendTimer = setTimeout(() => {
       this.suspendTimer = null;
-      if (audio.paused && ctx.state === "running") {
+      if (audio.paused && !this.externalPlaying && ctx.state === "running") {
         void ctx.suspend().catch(() => {});
       }
     }, delay);
